@@ -146,6 +146,9 @@ in
   #   root's `newScope`, so the scopes it makes see the root's members. As
   #   with `pkgs`, a nested scope only sees its enclosing scope if it's given
   #   that scope's `newScope`.
+  # - Its `callPackage` provides `localPackages`, the root's copies in the
+  #   package sets next to this one (`localPackages.pkgsBuildHost`, ...), for
+  #   code that has to name a copy explicitly instead of relying on splicing.
   #
   # ```nix
   # (makeLocalSplicingRoot (root: {
@@ -170,11 +173,17 @@ in
       in
       lib.makeScopeWithSplicing' { inherit (stage) splicePackages newScope; } {
         otherSplices = lib.renameCrossIndexTo "self" roots;
-        keep = self: {
-          generateSplicesForMkScope = lib.generateSplicesFrom (
-            lib.renameCrossIndexTo "pkgs" roots // { pkgsHostTarget = self; }
-          );
-        };
+        keep =
+          self:
+          let
+            localPackages = lib.renameCrossIndexTo "pkgs" roots // {
+              pkgsHostTarget = self;
+            };
+          in
+          {
+            inherit localPackages;
+            generateSplicesForMkScope = lib.generateSplicesFrom localPackages;
+          };
         extra = _: {
           makeScopeWithSplicing' = lib.makeScopeWithSplicing' {
             inherit (stage) splicePackages;
