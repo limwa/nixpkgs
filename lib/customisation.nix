@@ -3,11 +3,13 @@
 let
   inherit (builtins)
     catAttrs
+    genericClosure
     intersectAttrs
     unsafeGetAttrPos
     ;
   inherit (lib)
     all
+    attrByPath
     attrNames
     attrValues
     concatStringsSep
@@ -22,6 +24,8 @@ let
     isAttrs
     isDerivation
     isFunction
+    isList
+    isString
     length
     listToAttrs
     mapAttrs
@@ -30,6 +34,7 @@ let
     pipe
     seq
     sortOn
+    splitString
     take
     ;
   inherit (lib.strings) levenshtein levenshteinAtMost;
@@ -757,6 +762,171 @@ rec {
       };
     in
     self;
+
+  /**
+    Generates the `otherSplices` argument of `makeScopeWithSplicing'` for the
+    scope found at `attrs` in each of the given package sets.
+
+    `pkgs.generateSplicesForMkScope` is this function applied to the top-level
+    package set.
+
+    # Inputs
+
+    `sets`
+
+    : An attribute set with the attributes `pkgsBuildBuild`, `pkgsBuildHost`,
+      `pkgsBuildTarget`, `pkgsHostHost`, `pkgsHostTarget` and
+      `pkgsTargetTarget`, such as a package set.
+
+    `attrs`
+
+    : The path of the scope in each set, as a list of strings or as a string
+      separated by dots.
+
+    # Type
+
+    ```
+    generateSplicesFrom :: AttrSet -> ([String] | String) -> Splice
+    ```
+
+    # Examples
+
+    :::{.example}
+    ## `lib.customisation.generateSplicesFrom` usage example
+
+    ```nix
+    generateSplicesFrom {
+      pkgsBuildBuild = { a.b = 1; };
+      pkgsBuildHost = { a.b = 2; };
+      pkgsBuildTarget = { a.b = 3; };
+      pkgsHostHost = { a.b = 4; };
+      pkgsHostTarget = { a.b = 5; };
+      pkgsTargetTarget = { };
+    } "a.b"
+    => {
+      selfBuildBuild = 1;
+      selfBuildHost = 2;
+      selfBuildTarget = 3;
+      selfHostHost = 4;
+      selfHostTarget = 5;
+      selfTargetTarget = { };
+    }
+    ```
+    :::
+  */
+  generateSplicesFrom =
+    sets: attrs:
+    let
+      split =
+        X:
+        [ X ]
+        ++ (
+          if isList attrs then
+            attrs
+          else if isString attrs then
+            splitString "." attrs
+          else
+            throw "generateSplicesForMkScope must be passed a list of string or string"
+        );
+      bad = throw "attribute should be found";
+    in
+    {
+      selfBuildBuild = attrByPath (split "pkgsBuildBuild") bad sets;
+      selfBuildHost = attrByPath (split "pkgsBuildHost") bad sets;
+      selfBuildTarget = attrByPath (split "pkgsBuildTarget") bad sets;
+      selfHostHost = attrByPath (split "pkgsHostHost") bad sets;
+      selfHostTarget = attrByPath (split "pkgsHostTarget") bad sets;
+      selfTargetTarget = attrByPath (split "pkgsTargetTarget") { } sets;
+    };
+
+  /**
+    Computes a value once for every stage reachable from a package set, and
+    returns the value for that package set.
+
+    The function receives a lookup function and a stage. The lookup function
+    returns the value computed for any stage reachable from the package set,
+    so the value for one stage can refer to the values for its neighbouring
+    stages, such as `pkgs.pkgsBuildHost`. For something that is not a stage,
+    such as the empty `pkgsTargetTarget` of a cross-compiled package set, the
+    lookup function returns `{ }`.
+
+    Stages are told apart by their `stageId`, so each value is computed only
+    once, however many paths lead to its stage.
+
+    # Inputs
+
+    `pkgs`
+
+    : The package set whose value is returned.
+
+    `f`
+
+    : A function from the lookup function and a stage to the value for that
+      stage.
+
+    # Type
+
+    ```
+    fixAcrossStages :: AttrSet -> ((AttrSet -> a) -> AttrSet -> a) -> a
+    ```
+
+    # Examples
+
+    :::{.example}
+    ## `lib.customisation.fixAcrossStages` usage example
+
+    ```nix
+    # Every stage's `hello`, along with its build platform's `hello`.
+    fixAcrossStages pkgs (
+      valueIn: stage: {
+        inherit (stage) hello;
+        buildHello = (valueIn stage.pkgsBuildHost).hello;
+      }
+    )
+    ```
+    :::
+  */
+  fixAcrossStages =
+    pkgs: f:
+    let
+      isStage = s: s ? stageId;
+      stages = genericClosure {
+        startSet = [
+          {
+            key = pkgs.stageId;
+            stage = pkgs;
+          }
+        ];
+        operator =
+          { stage, ... }:
+          map
+            (s: {
+              key = s.stageId;
+              stage = s;
+            })
+            (
+              filter isStage [
+                stage.pkgsBuildBuild
+                stage.pkgsBuildHost
+                stage.pkgsBuildTarget
+                stage.pkgsHostHost
+                stage.pkgsHostTarget
+                stage.pkgsTargetTarget
+              ]
+            );
+      };
+      values = listToAttrs (
+        map (
+          { key, stage }:
+          {
+            name = toString key;
+            value = f valueIn stage;
+          }
+        ) stages
+      );
+      valueIn = s: if isStage s then values.${toString s.stageId} else { };
+    in
+    valueIn pkgs;
 
   /**
     Define a `mkDerivation`-like function based on another `mkDerivation`-like function.

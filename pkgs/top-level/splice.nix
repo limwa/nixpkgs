@@ -133,30 +133,57 @@ in
   };
 
   # generate 'otherSplices' for 'makeScopeWithSplicing'
-  generateSplicesForMkScope =
-    attrs:
-    let
-      split =
-        X:
-        [ X ]
-        ++ (
-          if builtins.isList attrs then
-            attrs
-          else if builtins.isString attrs then
-            lib.splitString "." attrs
-          else
-            throw "generateSplicesForMkScope must be passed a list of string or string"
-        );
-      bad = throw "attribute should be found";
-    in
-    {
-      selfBuildBuild = lib.attrByPath (split "pkgsBuildBuild") bad pkgs;
-      selfBuildHost = lib.attrByPath (split "pkgsBuildHost") bad pkgs;
-      selfBuildTarget = lib.attrByPath (split "pkgsBuildTarget") bad pkgs;
-      selfHostHost = lib.attrByPath (split "pkgsHostHost") bad pkgs;
-      selfHostTarget = lib.attrByPath (split "pkgsHostTarget") bad pkgs;
-      selfTargetTarget = lib.attrByPath (split "pkgsTargetTarget") { } pkgs;
-    };
+  generateSplicesForMkScope = lib.generateSplicesFrom pkgs;
+
+  # A local root for spliced scopes that have no attribute path in `pkgs`,
+  # such as scopes defined inside a package. The root is built once in every
+  # stage with `f`, and works like an extension of `pkgs`:
+  #
+  # - Its members are spliced: its other copies are the other stages' roots.
+  # - Its `callPackage` provides a `generateSplicesForMkScope` that finds a
+  #   scope's copies by its path from the root.
+  # - Its `callPackage` provides a `makeScopeWithSplicing'` built on the
+  #   root's `newScope`, so the scopes it makes see the root's members. As
+  #   with `pkgs`, a nested scope only sees its enclosing scope if it's given
+  #   that scope's `newScope`.
+  #
+  # ```nix
+  # (makeLocalSplicingRoot (root: {
+  #   tools = root.callPackage (
+  #     { makeScopeWithSplicing', generateSplicesForMkScope }:
+  #     makeScopeWithSplicing' {
+  #       otherSplices = generateSplicesForMkScope [ "tools" ];
+  #       f = self: { ... };
+  #     }
+  #   ) { };
+  # })).tools
+  # ```
+  #
+  # N.B. overriding the root itself does not reach the
+  # `makeScopeWithSplicing'` it provides; make overrides inside `f` instead.
+  makeLocalSplicingRoot =
+    f:
+    lib.fixAcrossStages pkgs (
+      rootIn: stage:
+      let
+        roots = lib.mapCrossIndex rootIn (lib.renameCrossIndexFrom "pkgs" stage);
+      in
+      lib.makeScopeWithSplicing' { inherit (stage) splicePackages newScope; } {
+        otherSplices = lib.renameCrossIndexTo "self" roots;
+        keep = self: {
+          generateSplicesForMkScope = lib.generateSplicesFrom (
+            lib.renameCrossIndexTo "pkgs" roots // { pkgsHostTarget = self; }
+          );
+        };
+        extra = _: {
+          makeScopeWithSplicing' = lib.makeScopeWithSplicing' {
+            inherit (stage) splicePackages;
+            inherit (rootIn stage) newScope;
+          };
+        };
+        inherit f;
+      }
+    );
 
   # Haskell package sets need this because they reimplement their own
   # `newScope`.

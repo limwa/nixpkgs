@@ -5251,6 +5251,86 @@ runTests {
     };
   };
 
+  testGenerateSplicesFrom =
+    let
+      sets = {
+        pkgsBuildBuild.a.b = "bb";
+        pkgsBuildHost.a.b = "bh";
+        pkgsBuildTarget.a.b = "bt";
+        pkgsHostHost.a.b = "hh";
+        pkgsHostTarget.a.b = "ht";
+        pkgsTargetTarget = { };
+      };
+    in
+    {
+      expr = [
+        (lib.generateSplicesFrom sets "a.b")
+        (lib.generateSplicesFrom sets [
+          "a"
+          "b"
+        ])
+      ];
+      expected = lib.replicate 2 {
+        selfBuildBuild = "bb";
+        selfBuildHost = "bh";
+        selfBuildTarget = "bt";
+        selfHostHost = "hh";
+        selfHostTarget = "ht";
+        selfTargetTarget = { };
+      };
+    };
+
+  testGenerateSplicesFromMissing =
+    testingThrow
+      (lib.generateSplicesFrom {
+        pkgsBuildBuild = { };
+        pkgsBuildHost = { };
+        pkgsBuildTarget = { };
+        pkgsHostHost = { };
+        pkgsHostTarget = { };
+        pkgsTargetTarget = { };
+      } "a").selfBuildHost;
+
+  testFixAcrossStages =
+    let
+      # Two stages, `host` and `build`, as in a cross-compiled package set.
+      # `host` has no `pkgsTargetTarget` stage.
+      host = {
+        stageId = 1;
+        name = "host";
+        pkgsBuildBuild = build;
+        pkgsBuildHost = build;
+        pkgsBuildTarget = build;
+        pkgsHostHost = host;
+        pkgsHostTarget = host;
+        pkgsTargetTarget = { };
+      };
+      build = {
+        stageId = 2;
+        name = "build";
+        pkgsBuildBuild = build;
+        pkgsBuildHost = build;
+        pkgsBuildTarget = build;
+        pkgsHostHost = build;
+        pkgsHostTarget = build;
+        pkgsTargetTarget = host;
+      };
+    in
+    {
+      expr = lib.fixAcrossStages host (
+        valueIn: stage: {
+          inherit (stage) name;
+          buildName = (valueIn stage.pkgsBuildHost).name;
+          targetName = (valueIn stage.pkgsTargetTarget).name or null;
+        }
+      );
+      expected = {
+        name = "host";
+        buildName = "build";
+        targetName = null;
+      };
+    };
+
   testReplaceElemAt = {
     expr = lib.replaceElemAt [ 1 2 3 ] 1 "a";
     expected = [

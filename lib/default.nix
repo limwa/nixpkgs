@@ -422,6 +422,8 @@ let
         makeScope
         makeScopeWithSplicing
         makeScopeWithSplicing'
+        generateSplicesFrom
+        fixAcrossStages
         extendMkDerivation
         renameCrossIndexFrom
         renameCrossIndexTo
